@@ -16,7 +16,6 @@
 
 static constexpr int kStrip = 58;  // rows drawn at once; must be even for this panel
 static constexpr int kCodecVolume = 75;  // speaker chip, 0..100; 75 is its neutral level
-static constexpr uint32_t kDimAfter = 45 * 1000, kOffAfter = 120 * 1000;
 
 static Arduino_DataBus* bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
 static Arduino_CO5300* gfx = new Arduino_CO5300(bus, LCD_RESET, 0, kScreen, kScreen, LCD_COL_OFFSET, 0, 0, 0);
@@ -41,7 +40,10 @@ static void IRAM_ATTR onTouch() { touchIrq = true; }
 static void setLight(Light l) {
   if (l != light) {
     if (light == Light::Off) gfx->displayOn();
-    if (l == Light::Off) gfx->displayOff();
+    if (l == Light::Off) {
+      gfx->displayOff();
+      Serial.printf("screen off, untouched for %u s\n", unsigned((millis() - lastActive) / 1000));
+    }
     light = l;
   }
   if (l == Light::Off) return;
@@ -285,15 +287,17 @@ void loop() {
   if (app.takeSaveRequest()) saveNow();
 
   uint32_t idle = millis() - lastActive;
-  setLight(switchedOff || idle > kOffAfter ? Light::Off : idle > kDimAfter ? Light::Dim : Light::On);
+  uint32_t off = app.screenOffSeconds() * 1000;
+  uint32_t warn = min<uint32_t>(off / 3, 10 * 1000);  // dim first, as a hint
+  setLight(switchedOff || idle > off ? Light::Off : idle > off - warn ? Light::Dim : Light::On);
   if (light == Light::Off) { delay(30); return; }
 
   drawFrame();
 
   frames++;
   if (millis() - statAt >= 5000) {
-    Serial.printf("fps %.1f  clock %d  light %d  volume %d  draw %u ms  send %u ms  touch %s  speaker %s  free heap %u\n", frames * 1000.0f / (millis() - statAt),
-                  clockMinutes(), backlight, app.volume(),
+    Serial.printf("fps %.1f  off after %d s  clock %d  light %d  volume %d  draw %u ms  send %u ms  touch %s  speaker %s  free heap %u\n", frames * 1000.0f / (millis() - statAt),
+                  app.screenOffSeconds(), clockMinutes(), backlight, app.volume(),
                   unsigned(drawUs / 1000 / frames), unsigned(sendUs / 1000 / frames),
                   touchOk ? touchPanel.getModelName() : "MISSING", speakerOk ? app.muted() ? "muted" : "on" : "MISSING",
                   unsigned(ESP.getFreeHeap()));

@@ -138,6 +138,13 @@ static void savingWorks() {
   CHECK(b.pet(0).state().full == 50 && b.pet(0).state().stage == Stage::Baby);
 }
 
+static void swipe(App& a, int dir) {
+  a.touch(true, 233 - dir * 60, 250);
+  a.update(33, 0);
+  a.touch(true, 233 + dir * 60, 255);
+  a.touch(false, 0, 0);
+}
+
 static int heard(App& a, Sfx want) {
   int n = 0;
   for (Sfx s; a.nextSound(s);) n += s == want;
@@ -252,6 +259,62 @@ static void chosenPetStays() {
   tapAt(a, 84, 334);
   tapAt(a, 138, 236);
   CHECK(a.current() == 1 && heard(a, Sfx::Munch) == 1);
+}
+
+static void startOverFromSettings() {
+  App a;
+  a.begin(5);
+  tapAt(a, 270, 408);  // no pet yet: nothing to start over
+  swipe(a, -1);
+  tapAt(a, 233, 310);
+  tapAt(a, 233, 410);
+  tapAt(a, 340, 235);
+  CHECK(a.chosen() == 1);
+  a.update(33, 700 * 1000);
+
+  tapAt(a, 431, 233);
+  swipe(a, -1);
+  tapAt(a, 233, 310);  // START OVER
+  tapAt(a, 326, 310);  // NO
+  CHECK(a.chosen() == 1 && a.pet(1).state().ageSec == 700);
+
+  tapAt(a, 431, 233);
+  swipe(a, -1);
+  tapAt(a, 233, 310);
+  a.update(33, 0);
+  a.touch(true, 140, 310);  // hold YES
+  for (int i = 0; i < 52; i++) a.update(33, 0);
+  a.touch(false, 140, 310);
+  CHECK(a.chosen() == -1 && a.pet(1).state().ageSec == 0);
+}
+
+static void autoOffChoice() {
+  App a;
+  a.begin(5);
+  CHECK(a.screenOffSeconds() == 60);
+  tapAt(a, 270, 408);
+  tapAt(a, 110, 178);  // still page 1
+  CHECK(a.screenOffSeconds() == 60);
+  swipe(a, 1);         // no page that way
+  swipe(a, -1);
+  const int want[4] = {10, 20, 30, 60};
+  for (int i = 0; i < 4; i++) {
+    tapAt(a, 110 + i * 82, 178);
+    CHECK(a.screenOffSeconds() == want[i]);
+  }
+  tapAt(a, 192, 178);
+  int volume = a.volume();
+  tapAt(a, 388, 118);  // page 1's volume bar isn't here
+  CHECK(a.volume() == volume);
+  tapAt(a, 34, 233);   // the arrow goes back as well
+  tapAt(a, 388, 118);
+  CHECK(a.volume() == 10);
+
+  uint8_t d[App::kSaveSize];
+  a.save(d);
+  App b;
+  b.begin(1);
+  CHECK(b.load(d, sizeof d) && b.screenOffSeconds() == 20 && b.volume() == 10);
 }
 
 static void choiceIsPermanent() {
@@ -379,6 +442,8 @@ int main() {
   soundsFollowTheGame();
   settingsWork();
   chosenPetStays();
+  startOverFromSettings();
+  autoOffChoice();
   choiceIsPermanent();
   volumeChangesLoudness();
   everySoundPlaysAndEnds();

@@ -31,13 +31,15 @@ delete it to start fresh.
   over brings the choice back. The other pet is paused meanwhile.
 - The BOOT button (`H` in the emulator) leaves any menu and returns to the pet.
 - A short press of the PWR button turns the screen off or on. The pet carries on living
-  in the dark. After two idle minutes the screen also turns off by itself; a tap wakes it.
-- The gear opens settings: volume, brightness and the clock. Tap the speaker there to
-  mute, and hold a clock arrow to move faster.
+  in the dark. The screen also turns off by itself when untouched; a tap wakes it.
+- The gear opens settings. Page 1 has volume, brightness and the clock: tap the speaker
+  to mute, and hold a clock arrow to move faster. Swipe or tap the edge arrow for page 2:
+  screen auto-off after 10, 20, 30 or 60 seconds (board only), and START OVER.
 - The board has no battery-backed clock, so it forgets the time when fully powered off.
   It then hides the clock until you set it again.
 - The board is silent while its screen is off.
-- Hold a pet's name for two seconds to start that pet over.
+- START OVER in settings (or holding the pet's name) says goodbye to the pet and brings
+  back the choice. It asks first, and YES must be held.
 
 ## Where things are
 

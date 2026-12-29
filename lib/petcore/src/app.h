@@ -26,6 +26,7 @@ class App {
   bool muted() const { return muted_ || volume_ == 0; }
   int volume() const { return volume_; }          // 0..10
   int brightness() const { return brightness_; }  // 1..10
+  int screenOffSeconds() const;                   // turn the screen off after this long untouched
 
   // Clock, in minutes since midnight. The host keeps the time: call setClock()
   // each frame (-1 = not known) and apply what takeClockChange() returns.
@@ -57,6 +58,9 @@ class App {
   void chirp();
   void slide(float x);
   void toggleMute();
+  void openSettings(Screen from);
+  void turnPage(int page);
+  void tapSettings(float x, float y);
   bool adjustClock();  // the arrow under the finger; false if none
   void events(int i, uint32_t ev);
   void celebrate();
@@ -73,6 +77,8 @@ class App {
   void drawResult(Canvas& c) const;
   void drawReset(Canvas& c) const;
   void drawSettings(Canvas& c) const;
+  void drawSettingsMain(Canvas& c) const;
+  void drawSettingsMore(Canvas& c) const;
   void clockText(char out[12]) const;
   void drawCelebrate(Canvas& c) const;
   void drawSparks(Canvas& c) const;
@@ -98,6 +104,8 @@ class App {
   uint32_t gameMs_ = 0, sinceSave_ = 0, rng_ = 1;
   bool wantSave_ = false, muted_ = false;
   int volume_ = 7, brightness_ = 8, clock_ = -1;
+  int offChoice_ = 3;  // index into the auto-off times
+  int page_ = 0;       // settings page
   bool clockChanged_ = false, repeated_ = false;
   int slider_ = -1;  // settings bar being dragged
   float repeatMs_ = 0;

@@ -17,7 +17,8 @@ static_assert(std::is_trivially_copyable<PetState>::value, "PetState is saved by
 constexpr uint32_t kMagic = 0x50455453;  // "PETS"
 constexpr uint32_t kSaveVersion = 2;  // 1 had no settings; load() still accepts it
 constexpr size_t kSaveSizeV1 = App::kSaveSize - 4;
-// Settings word: bit 0 muted, bits 1-2 chosen pet + 1 (0 = none), bits 4-7 volume, bits 8-11 brightness (0 = older save).
+// Settings word: bit 0 muted, bits 1-2 chosen pet + 1 (0 = none), bits 4-7 volume, bits 8-11 brightness,
+// bits 12-14 auto-off choice + 1. A zero there means an older save: keep the default.
 constexpr uint32_t kFlagMuted = 1;
 constexpr uint32_t kAutosaveMs = 60 * 1000;
 constexpr float kGameMs = 20000;
@@ -41,6 +42,16 @@ constexpr Pt kSpeaker = {196, 408}, kGear = {270, 408};
 constexpr float kBarL = 138, kBarR = 388;
 constexpr float kBarY[2] = {118, 180};  // volume, brightness
 constexpr Pt kDone = {kMid, 410};
+constexpr Pt kNextPage = {432, 233}, kPrevPage = {34, 233};
+constexpr int kPages = 2;
+// Page 2
+constexpr int kOffChoices = 4;
+constexpr int kOffSeconds[kOffChoices] = {10, 20, 30, 60};
+constexpr Pt offAt(int i) { return {110.0f + i * 82, 178}; }
+constexpr float kOverX = 145, kOverY = 284, kOverW = 176, kOverH = 50;
+bool onStartOver(float x, float y) {
+  return x > kOverX - 6 && x < kOverX + kOverW + 6 && y > kOverY - 8 && y < kOverY + kOverH + 8;
+}
 constexpr Pt kAmPm = {334, 292};
 struct ClockArrow { Pt at; int step; };  // minutes
 constexpr ClockArrow kArrows[4] = {{{143, 246}, 60}, {{143, 338}, -60}, {{233, 246}, 1}, {{233, 338}, -1}};
@@ -118,7 +129,8 @@ void App::save(uint8_t* out) const {
   std::memcpy(out + 4, &kSaveVersion, 4);
   std::memcpy(out + 8, &pets_[0].state(), sizeof(PetState));
   std::memcpy(out + 8 + sizeof(PetState), &pets_[1].state(), sizeof(PetState));
-  uint32_t flags = (muted_ ? kFlagMuted : 0) | uint32_t(chosen_ + 1) << 1 | uint32_t(volume_) << 4 | uint32_t(brightness_) << 8;
+  uint32_t flags = (muted_ ? kFlagMuted : 0) | uint32_t(chosen_ + 1) << 1 | uint32_t(volume_) << 4 | uint32_t(brightness_) << 8 |
+                   uint32_t(offChoice_ + 1) << 12;
   std::memcpy(out + 8 + 2 * sizeof(PetState), &flags, 4);
   uint32_t sum = checksum(out, kSaveSize - 4);
   std::memcpy(out + kSaveSize - 4, &sum, 4);
@@ -137,6 +149,7 @@ bool App::load(const uint8_t* d, size_t n) {
     brightness_ = std::min(b, 10);
     volume_ = std::min<int>(flags >> 4 & 15, 10);
   }
+  if (int o = flags >> 12 & 7) offChoice_ = std::min(o - 1, kOffChoices - 1);
   for (int i = 0; i < 2; i++) {
     PetState s;
     std::memcpy(&s, d + 8 + i * sizeof(PetState), sizeof s);
@@ -204,6 +217,51 @@ void App::slide(float x) {
   if (!slider_) { muted_ = false; sound(Sfx::Pop); }
 }
 
+int App::screenOffSeconds() const { return kOffSeconds[offChoice_]; }
+
+void App::openSettings(Screen from) {
+  sound(Sfx::Tick);
+  settingsFrom_ = from;
+  page_ = 0;
+  show(Screen::Settings);
+}
+
+void App::turnPage(int page) {
+  if (page < 0 || page >= kPages) return;
+  page_ = page;
+  sound(Sfx::Tick);
+}
+
+void App::tapSettings(float x, float y) {
+  if (near(x, y, kDone, 42)) {
+    sound(Sfx::Tick);
+    wantSave_ = true;
+    return show(settingsFrom_);  // back to where the gear was tapped
+  }
+  if (near(x, y, kNextPage, 40)) return turnPage(page_ + 1);
+  if (near(x, y, kPrevPage, 40)) return turnPage(page_ - 1);
+  if (page_ == 0) {
+    if (adjustClock()) sound(Sfx::Tick);
+    else if (near(x, y, {92, kBarY[0]}, 30)) toggleMute();
+    else if (near(x, y, kAmPm, 40)) {
+      clock_ = ((clock_ < 0 ? 12 * 60 : clock_) + 720) % 1440;
+      clockChanged_ = true;
+      sound(Sfx::Tick);
+    }
+    return;
+  }
+  for (int i = 0; i < kOffChoices; i++)
+    if (near(x, y, offAt(i), 40)) {
+      offChoice_ = i;
+      wantSave_ = true;
+      return sound(Sfx::Tick);
+    }
+  if (chosen_ >= 0 && onStartOver(x, y)) {
+    sound(Sfx::Tick);
+    show(Screen::Reset);  // asks first, and YES must be held
+  }
+}
+
 bool App::adjustClock() {
   for (const ClockArrow& a : kArrows)
     if (near(x0_, y0_, a.at, 33)) {
@@ -233,7 +291,7 @@ void App::touch(bool down, float x, float y) {
     x0_ = x_ = x; y0_ = y_ = y;
     repeated_ = false;
     slider_ = -1;
-    if (screen_ == Screen::Settings)
+    if (screen_ == Screen::Settings && page_ == 0)
       for (int i = 0; i < 2; i++)
         if (std::fabs(y - kBarY[i]) < 28 && x > kBarL - 25) { slider_ = i; slide(x); }
     if (screen_ == Screen::Game)
@@ -253,6 +311,9 @@ void App::touch(bool down, float x, float y) {
   } else if (down_) {
     down_ = false;
     if (slider_ >= 0) { slider_ = -1; wantSave_ = true; return; }
+    float dx = x_ - x0_;
+    if (screen_ == Screen::Settings && !repeated_ && std::fabs(dx) > 60 && std::fabs(dx) > 1.5f * std::fabs(y_ - y0_))
+      return turnPage(page_ + (dx < 0 ? 1 : -1));  // swipe
     if (!repeated_ && !moved_ && downMs_ < 900) tap(x0_, y0_);
   }
 }
@@ -292,17 +353,13 @@ void App::tap(float x, float y) {
       if (near(x, y, kSpeaker, 36)) {
         toggleMute();
       } else if (near(x, y, kGear, 36)) {
-        sound(Sfx::Tick);
-        settingsFrom_ = Screen::Select;
-        show(Screen::Settings);
+        openSettings(Screen::Select);
       } else if (y > 110 && y < 362) open(x < kMid ? 0 : 1);
       break;
     case Screen::Home:
       if (anim_ == Anim::Celebrate) return;
       if (near(x, y, kHomeGear, 40)) {
-        sound(Sfx::Tick);
-        settingsFrom_ = Screen::Home;
-        return show(Screen::Settings);
+        return openSettings(Screen::Home);
       }
       if (!active().isEgg())
         for (int i = 0; i < kButtons; i++)
@@ -317,19 +374,7 @@ void App::tap(float x, float y) {
       else if (near(x, y, kBack, 50)) { sound(Sfx::Tick); show(Screen::Home); }
       break;
     }
-    case Screen::Settings:
-      if (adjustClock()) sound(Sfx::Tick);
-      else if (near(x, y, {92, kBarY[0]}, 30)) toggleMute();
-      else if (near(x, y, kAmPm, 40)) {
-        clock_ = ((clock_ < 0 ? 12 * 60 : clock_) + 720) % 1440;
-        clockChanged_ = true;
-        sound(Sfx::Tick);
-      } else if (near(x, y, kDone, 40)) {
-        sound(Sfx::Tick);
-        wantSave_ = true;
-        show(settingsFrom_);  // back to where the gear was tapped
-      }
-      break;
+    case Screen::Settings: tapSettings(x, y); break;
     case Screen::Reset:
       if (near(x, y, kNo, 66)) { sound(Sfx::Tick); show(Screen::Home); }
       break;
@@ -457,7 +502,7 @@ void App::update(uint32_t ms, uint32_t gameMs) {
   }
 
   // Holding a clock arrow keeps it moving.
-  if (screen_ == Screen::Settings && down_ && !moved_ && slider_ < 0 && downMs_ > 450) {
+  if (screen_ == Screen::Settings && page_ == 0 && down_ && !moved_ && slider_ < 0 && downMs_ > 450) {
     if ((repeatMs_ += ms) >= 90 && adjustClock()) { repeatMs_ = 0; repeated_ = true; }
   }
 
@@ -561,6 +606,43 @@ void App::drawSelect(Canvas& c) const {
 void App::drawSettings(Canvas& c) const {
   c.rows(0, kScreen, rgb(0x20465E), rgb(0x2B2F5E));
   c.text("SETTINGS", kMid, 46, 21, kWhite);
+  if (page_ == 0) drawSettingsMain(c);
+  else drawSettingsMore(c);
+
+  // Which page this is, and the way to the other one
+  for (int i = 0; i < kPages; i++) c.circle(kMid + (i * 2 - 1) * 9, 453, 4.5f, i == page_ ? kWhite : rgb(0x66719C));
+  Pt p = page_ ? kPrevPage : kNextPage;
+  float d = page_ ? -1 : 1;
+  c.circle(p.x, p.y, held(p.x, p.y, 40) ? 20 : 23, rgb(0x4A5590));
+  c.capsule({p.x - 4 * d, p.y - 9}, {p.x + 5 * d, p.y}, 3.4f, 3.4f, kWhite);
+  c.capsule({p.x - 4 * d, p.y + 9}, {p.x + 5 * d, p.y}, 3.4f, 3.4f, kWhite);
+
+  c.circle(kDone.x, kDone.y, held(kDone.x, kDone.y, 42) ? 26 : 30, rgb(0x57B65A));
+  c.capsule({kDone.x - 12, kDone.y + 1}, {kDone.x - 3, kDone.y + 10}, 3.8f, 3.8f, kWhite);
+  c.capsule({kDone.x - 3, kDone.y + 10}, {kDone.x + 13, kDone.y - 9}, 3.8f, 3.8f, kWhite);
+}
+
+void App::drawSettingsMore(Canvas& c) const {
+  c.text("SCREEN OFF AFTER", kMid, 108, 14, rgb(0xC9D6F5), 1.1f);
+  for (int i = 0; i < kOffChoices; i++) {
+    Pt p = offAt(i);
+    bool on = i == offChoice_;
+    float rad = held(p.x, p.y, 40) ? 31 : 35;
+    if (on) c.circle(p.x, p.y, rad + 4, kWhite);
+    c.circle(p.x, p.y, rad, on ? rgb(0xF2B632) : rgb(0x17233F));
+    char n[4];
+    std::snprintf(n, sizeof n, "%d", kOffSeconds[i]);
+    c.text(n, p.x, p.y - 11, 22, on ? kWhite : rgb(0x9FB0DA), 1.1f);
+  }
+  c.text("SECONDS", kMid, 232, 13, rgb(0xC9D6F5), 1.1f);
+  if (chosen_ >= 0) {
+    float in = down_ && !moved_ && onStartOver(x0_, y0_) ? 3 : 0;
+    c.rrect(kOverX + in, kOverY + in, kOverW - 2 * in, kOverH - 2 * in, 25, rgb(0xD9536B));
+    c.text("START OVER", kMid, kOverY + 17, 16, kWhite, 1.1f);
+  }
+}
+
+void App::drawSettingsMain(Canvas& c) const {
   const Color fill[2] = {rgb(0xFF7FA3), kGold};
   for (int i = 0; i < 2; i++) {
     float y = kBarY[i], x = kBarL + (kBarR - kBarL) * (i ? brightness_ : volume_) / 10;
@@ -586,10 +668,6 @@ void App::drawSettings(Canvas& c) const {
   c.text(m, 233, 277, 30, kWhite);
   c.circle(kAmPm.x, kAmPm.y, held(kAmPm.x, kAmPm.y, 40) ? 29 : 33, clock_ >= 720 ? rgb(0x7E78D8) : rgb(0xF2B632));
   c.text(clock_ < 0 ? "--" : clock_ < 720 ? "AM" : "PM", kAmPm.x, kAmPm.y - 9, 18, kWhite, 1.1f);
-
-  c.circle(kDone.x, kDone.y, held(kDone.x, kDone.y, 40) ? 28 : 32, rgb(0x57B65A));
-  c.capsule({kDone.x - 12, kDone.y + 1}, {kDone.x - 3, kDone.y + 10}, 3.8f, 3.8f, kWhite);
-  c.capsule({kDone.x - 3, kDone.y + 10}, {kDone.x + 13, kDone.y - 9}, 3.8f, 3.8f, kWhite);
 }
 
 void App::drawHud(Canvas& c) const {

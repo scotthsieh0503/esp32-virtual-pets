@@ -5,10 +5,11 @@
 
 #include "art.h"
 #include "pet.h"
+#include "sound.h"
 
 class App {
  public:
-  static constexpr size_t kSaveSize = 2 * sizeof(PetState) + 12;
+  static constexpr size_t kSaveSize = 2 * sizeof(PetState) + 16;
 
   void begin(uint32_t seed);
   void touch(bool down, float x, float y);
@@ -20,6 +21,9 @@ class App {
   bool takeSaveRequest();  // true when progress should be written to storage
   void save(uint8_t out[kSaveSize]) const;
   bool load(const uint8_t* data, size_t size);  // false if missing or damaged
+
+  bool nextSound(Sfx& s);  // sounds to play since last asked; call until false
+  bool muted() const { return muted_; }
 
   Pet& pet(int i) { return pets_[i]; }
   int current() const { return cur_; }
@@ -41,6 +45,8 @@ class App {
   void toast(const char* text) { toast_ = text; toastMs_ = 1800; }
   void play(Anim a, float ms) { anim_ = a; animMs_ = animLen_ = ms; }
   void spark(Spark k, float x, float y);
+  void sound(Sfx s);
+  void chirp();
   void events(int i, uint32_t ev);
   void celebrate();
   void startGame();
@@ -76,5 +82,7 @@ class App {
   bool down_ = false, moved_ = false;
   float x0_ = 0, y0_ = 0, x_ = 0, y_ = 0, downMs_ = 0;
   uint32_t gameMs_ = 0, sinceSave_ = 0, rng_ = 1;
-  bool wantSave_ = false;
+  bool wantSave_ = false, muted_ = false;
+  Sfx sounds_[6] = {};
+  int soundCount_ = 0;
 };

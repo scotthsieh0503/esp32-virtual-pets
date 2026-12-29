@@ -53,6 +53,24 @@ static void screenshot(const App& app, const std::string& path) {
   SDL_FreeSurface(s);
 }
 
+static void audioCallback(void* synth, Uint8* out, int bytes) {
+  static_cast<Synth*>(synth)->fill(reinterpret_cast<int16_t*>(out), bytes / 2);
+}
+
+static SDL_AudioDeviceID openAudio(Synth& synth) {
+  SDL_AudioSpec want{};
+  want.freq = Synth::kRate;
+  want.format = AUDIO_S16SYS;
+  want.channels = 1;
+  want.samples = 512;
+  want.callback = audioCallback;
+  want.userdata = &synth;
+  SDL_AudioDeviceID dev = SDL_OpenAudioDevice(nullptr, 0, &want, nullptr, 0);
+  if (dev) SDL_PauseAudioDevice(dev, 0);
+  else std::cerr << "no sound: " << SDL_GetError() << "\n";
+  return dev;
+}
+
 static int runScript(const char* path) {
   std::ifstream in(path);
   if (!in) { std::cerr << "cannot open " << path << "\n"; return 1; }
@@ -87,7 +105,7 @@ int main(int argc, char** argv) {
   if (argc == 3 && !std::strcmp(argv[1], "--script")) return runScript(argv[2]);
   const std::string saveFile = argc > 1 ? argv[1] : "emulator.sav";
 
-  if (SDL_Init(SDL_INIT_VIDEO)) { std::cerr << SDL_GetError() << "\n"; return 1; }
+  if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) { std::cerr << SDL_GetError() << "\n"; return 1; }
   SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
   SDL_Window* win = SDL_CreateWindow("Virtual Pets", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 600, 600,
                                      SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
@@ -99,6 +117,8 @@ int main(int argc, char** argv) {
   App app;
   app.begin(std::random_device{}());
   loadFrom(app, saveFile);
+  Synth synth;
+  SDL_AudioDeviceID audio = openAudio(synth);
 
   const int speeds[] = {1, 10, 60, 600};
   int speed = 0;
@@ -134,6 +154,7 @@ int main(int argc, char** argv) {
     uint32_t now = SDL_GetTicks(), dt = std::min<uint32_t>(now - last, 100);
     last = now;
     app.update(dt, dt * speeds[speed]);
+    for (Sfx s; app.nextSound(s);) synth.play(s);
     if (app.takeSaveRequest()) saveTo(app, saveFile);
 
     renderFrame(app);
@@ -145,5 +166,6 @@ int main(int argc, char** argv) {
     SDL_Delay(5);
   }
   saveTo(app, saveFile);
+  if (audio) SDL_CloseAudioDevice(audio);
   SDL_Quit();
 }

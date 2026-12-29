@@ -15,7 +15,9 @@ namespace {
 static_assert(std::is_trivially_copyable<PetState>::value, "PetState is saved byte for byte");
 
 constexpr uint32_t kMagic = 0x50455453;  // "PETS"
-constexpr uint32_t kSaveVersion = 1;
+constexpr uint32_t kSaveVersion = 2;  // 1 had no settings; load() still accepts it
+constexpr size_t kSaveSizeV1 = App::kSaveSize - 4;
+constexpr uint32_t kFlagMuted = 1;
 constexpr uint32_t kAutosaveMs = 60 * 1000;
 constexpr float kGameMs = 20000;
 constexpr float kHoldMs = 1500;
@@ -32,6 +34,7 @@ constexpr Pt kArrowL = {34, 233}, kArrowR = {432, 233};
 constexpr Pt kMenuA = {138, 236}, kMenuB = {328, 236}, kBack = {233, 398};
 constexpr Pt kYes = {140, 310}, kNo = {326, 310};
 constexpr float kMenuR = 74;
+constexpr Pt kSpeaker = {kMid, 408};
 
 bool near(float x, float y, Pt p, float r) {
   return (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y) <= r * r;
@@ -76,23 +79,48 @@ void App::save(uint8_t* out) const {
   std::memcpy(out + 4, &kSaveVersion, 4);
   std::memcpy(out + 8, &pets_[0].state(), sizeof(PetState));
   std::memcpy(out + 8 + sizeof(PetState), &pets_[1].state(), sizeof(PetState));
+  uint32_t flags = muted_ ? kFlagMuted : 0;
+  std::memcpy(out + 8 + 2 * sizeof(PetState), &flags, 4);
   uint32_t sum = checksum(out, kSaveSize - 4);
   std::memcpy(out + kSaveSize - 4, &sum, 4);
 }
 
 bool App::load(const uint8_t* d, size_t n) {
-  if (n != kSaveSize) return false;
-  uint32_t magic, ver, sum;
+  if (n != kSaveSize && n != kSaveSizeV1) return false;
+  uint32_t magic, ver, sum, flags = 0;
   std::memcpy(&magic, d, 4);
   std::memcpy(&ver, d + 4, 4);
-  std::memcpy(&sum, d + kSaveSize - 4, 4);
-  if (magic != kMagic || ver != kSaveVersion || sum != checksum(d, kSaveSize - 4)) return false;
+  std::memcpy(&sum, d + n - 4, 4);
+  if (magic != kMagic || ver != (n == kSaveSize ? kSaveVersion : 1) || sum != checksum(d, n - 4)) return false;
+  if (ver >= 2) std::memcpy(&flags, d + 8 + 2 * sizeof(PetState), 4);
+  muted_ = flags & kFlagMuted;
   for (int i = 0; i < 2; i++) {
     PetState s;
     std::memcpy(&s, d + 8 + i * sizeof(PetState), sizeof s);
     pets_[i].restore(s);
   }
   return true;
+}
+
+void App::sound(Sfx s) {
+  if (!muted_ && soundCount_ < int(sizeof sounds_ / sizeof *sounds_)) sounds_[soundCount_++] = s;
+}
+
+bool App::nextSound(Sfx& s) {
+  if (!soundCount_) return false;
+  s = sounds_[0];
+  soundCount_--;
+  for (int i = 0; i < soundCount_; i++) sounds_[i] = sounds_[i + 1];
+  return true;
+}
+
+// The pet's own voice.
+void App::chirp() {
+  const PetState& s = active().state();
+  if (s.asleep) return;
+  if (s.stage == Stage::Egg) sound(Sfx::Knock);
+  else if (s.species == Species::Panda) sound(Sfx::PandaChirp);
+  else sound(s.diet == Diet::Carnivore ? Sfx::Roar : Sfx::DinoChirp);
 }
 
 bool App::takeSaveRequest() {
@@ -121,6 +149,7 @@ void App::touch(bool down, float x, float y) {
         if (s.on && near(x, y, {s.x, s.y}, 50)) {
           s.on = false;
           popped_++;
+          sound(Sfx::Pop);
           for (int i = 0; i < 3; i++) spark(Spark::Star, s.x, s.y);
           break;
         }
@@ -137,8 +166,11 @@ void App::touch(bool down, float x, float y) {
 void App::rub(float x, float y) {
   if (rubWait_ > 0 || anim_ == Anim::Celebrate || !near(x, y, {kPetX, 235}, 100)) return;
   Pet& p = pets_[cur_];
-  if (p.isEgg()) { p.warmEgg(); rubWait_ = 500; }
-  else if (!p.state().asleep) { p.stroke(); rubWait_ = 300; loveMs_ = 900; }
+  if (p.isEgg()) { p.warmEgg(); rubWait_ = 500; sound(Sfx::Knock); }
+  else if (!p.state().asleep) {
+    if (loveMs_ <= 0) chirp();  // once per cuddle, not once per stroke
+    p.stroke(); rubWait_ = 300; loveMs_ = 900;
+  }
   else return;
   spark(Spark::Heart, x, y - 20);
 }
@@ -156,12 +188,17 @@ void App::open(int i) {
   for (Particle& p : sparks_) p.life = 0;
   show(Screen::Home);
   if (pending_[i]) celebrate();
+  else chirp();
 }
 
 void App::tap(float x, float y) {
   switch (screen_) {
     case Screen::Select:
-      if (y > 110 && y < 380) open(x < kMid ? 0 : 1);
+      if (near(x, y, kSpeaker, 42)) {
+        muted_ = !muted_;
+        wantSave_ = true;
+        sound(Sfx::Morning);
+      } else if (y > 110 && y < 362) open(x < kMid ? 0 : 1);
       break;
     case Screen::Home:
       if (anim_ == Anim::Celebrate) return;
@@ -176,11 +213,11 @@ void App::tap(float x, float y) {
       menuFoods(active(), a, b);
       if (near(x, y, kMenuA, kMenuR + 8)) eat(a);
       else if (near(x, y, kMenuB, kMenuR + 8)) eat(b);
-      else if (near(x, y, kBack, 50)) show(Screen::Home);
+      else if (near(x, y, kBack, 50)) { sound(Sfx::Tick); show(Screen::Home); }
       break;
     }
     case Screen::Reset:
-      if (near(x, y, kNo, 66)) show(Screen::Home);
+      if (near(x, y, kNo, 66)) { sound(Sfx::Tick); show(Screen::Home); }
       break;
     default: break;
   }
@@ -192,25 +229,27 @@ void App::press(int b) {
   if (b == kSleep) {
     p.setAsleep(!p.state().asleep);
     toast(p.state().asleep ? "NIGHT NIGHT!" : "GOOD MORNING!");
+    sound(p.state().asleep ? Sfx::Lullaby : Sfx::Morning);
     wantSave_ = true;
     return;
   }
   if (p.state().asleep) return toast("SHH! SLEEPING");
   switch (b) {
-    case kFeed: show(Screen::Menu); break;
+    case kFeed: sound(Sfx::Tick); show(Screen::Menu); break;
     case kPlay:
       if (p.canPlay()) startGame();
-      else toast(p.state().sick ? "I FEEL SICK" : "TOO SLEEPY");
+      else { sound(Sfx::Nope); toast(p.state().sick ? "I FEEL SICK" : "TOO SLEEPY"); }
       break;
     case kWash:
       p.wash();
       play(Anim::Wash, 2400);
+      sound(Sfx::Wash);
       toast("SPLISH SPLASH!");
       wantSave_ = true;
       break;
     case kMedicine:
-      if (p.giveMedicine()) { play(Anim::Medicine, 1800); toast("ALL BETTER!"); wantSave_ = true; }
-      else { play(Anim::Refuse, 700); toast("I FEEL GREAT!"); }
+      if (p.giveMedicine()) { play(Anim::Medicine, 1800); sound(Sfx::Sparkle); toast("ALL BETTER!"); wantSave_ = true; }
+      else { sound(Sfx::Nope); play(Anim::Refuse, 700); toast("I FEEL GREAT!"); }
       break;
   }
 }
@@ -219,9 +258,9 @@ void App::eat(Food f) {
   show(Screen::Home);
   food_ = f;
   switch (pets_[cur_].feed(f)) {
-    case FeedResult::Ate: play(Anim::Eat, 2200); toast("YUM YUM!"); wantSave_ = true; break;
-    case FeedResult::TooFull: play(Anim::Refuse, 1100); toast("I'M FULL!"); break;
-    case FeedResult::Dislikes: play(Anim::Refuse, 1100); toast("YUCK!"); break;
+    case FeedResult::Ate: play(Anim::Eat, 2200); sound(Sfx::Munch); toast("YUM YUM!"); wantSave_ = true; break;
+    case FeedResult::TooFull: play(Anim::Refuse, 1100); sound(Sfx::Nope); toast("I'M FULL!"); break;
+    case FeedResult::Dislikes: play(Anim::Refuse, 1100); sound(Sfx::Nope); toast("YUCK!"); break;
     case FeedResult::NotNow: break;
   }
 }
@@ -238,15 +277,16 @@ void App::spark(Spark k, float x, float y) {
 void App::events(int i, uint32_t ev) {
   if (ev & (kEvHatched | kEvGrew)) { pending_[i] = ev; wantSave_ = true; }
   if (i != cur_ || screen_ != Screen::Home) return;
-  if (ev & kEvPooped) toast("OOPS!");
-  if (ev & kEvSick) toast("I FEEL SICK");
-  if (ev & kEvFellAsleep) toast("SO SLEEPY...");
-  if (ev & kEvWoke) toast("GOOD MORNING!");
+  if (ev & kEvPooped) { sound(Sfx::Toot); toast("OOPS!"); }
+  if (ev & kEvSick) { sound(Sfx::Sad); toast("I FEEL SICK"); }
+  if (ev & kEvFellAsleep) { sound(Sfx::Lullaby); toast("SO SLEEPY..."); }
+  if (ev & kEvWoke) { sound(Sfx::Morning); toast("GOOD MORNING!"); }
 }
 
 void App::celebrate() {
   hatched_ = pending_[cur_] & kEvHatched;
   pending_[cur_] = 0;
+  sound(hatched_ ? Sfx::Hatch : Sfx::Grow);
   play(Anim::Celebrate, 4500);
   toastMs_ = 0;
 }
@@ -259,6 +299,7 @@ void App::startGame() {
   popped_ = 0;
   for (Particle& p : sparks_) p.life = 0;
   for (Star& s : stars_) spawn(s, true);
+  sound(Sfx::Start);
   show(Screen::Game);
 }
 
@@ -309,11 +350,13 @@ void App::update(uint32_t ms, uint32_t gameMs) {
     if (screenMs_ >= kGameMs) {
       pets_[cur_].finishGame(popped_);
       wantSave_ = true;
+      sound(Sfx::Finish);
       show(Screen::Result);
     }
   } else if (screen_ == Screen::Result && screenMs_ > 3200) {
     show(Screen::Home);
     play(Anim::Jump, 1500);
+    chirp();
   }
 }
 
@@ -369,7 +412,7 @@ void App::drawSelect(Canvas& c) const {
   c.text("TO PLAY?", kMid, 88, 21, kGold);
   for (int i = 0; i < 2; i++) {
     float x = i ? 340 : 126;
-    bool down = down_ && !moved_ && (x0_ > kMid) == (i == 1) && y0_ > 110 && y0_ < 380;
+    bool down = down_ && !moved_ && (x0_ > kMid) == (i == 1) && y0_ > 110 && y0_ < 362;
     float r = down ? 92 : 97;
     c.circle(x, 235, r + 6, i ? rgb(0xFF9DC0) : rgb(0x8EDB6B));
     c.circle(x, 235, r, i ? rgb(0xE9F8DC) : rgb(0xBDE9F7));
@@ -384,7 +427,19 @@ void App::drawSelect(Canvas& c) const {
       c.text("!", x + (i ? 58 : -58), 149 - b, 18, kWhite, 1.4f);
     }
   }
-  drawHeart(c, kMid, 404 + std::sin(t_ * 2) * 3, 17, rgb(0xFF7FA3));
+  // Sound on/off
+  const Pt k = kSpeaker;
+  c.circle(k.x, k.y, held(k.x, k.y, 42) ? 25 : 28, muted_ ? rgb(0x6B5A94) : rgb(0xFF7FA3));
+  c.rrect(k.x - 15, k.y - 5, 10, 10, 2, kWhite);
+  const Pt cone[4] = {{k.x - 9, k.y - 4}, {k.x + 1, k.y - 12}, {k.x + 1, k.y + 12}, {k.x - 9, k.y + 4}};
+  c.poly(cone, 4, kWhite);
+  if (muted_) {
+    c.capsule({k.x + 7, k.y - 5}, {k.x + 16, k.y + 5}, 1.8f, 1.8f, kWhite);
+    c.capsule({k.x + 16, k.y - 5}, {k.x + 7, k.y + 5}, 1.8f, 1.8f, kWhite);
+  } else {
+    c.curve({k.x + 6, k.y - 5}, {k.x + 10, k.y}, {k.x + 6, k.y + 5}, 3, kWhite);
+    c.curve({k.x + 11, k.y - 9}, {k.x + 18, k.y}, {k.x + 11, k.y + 9}, 3, kWhite);
+  }
 }
 
 void App::drawHud(Canvas& c) const {

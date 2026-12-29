@@ -10,9 +10,11 @@
 
 #include "app.h"
 #include "board.h"
+#include "speaker.h"
 
 static constexpr int kStrip = 58;  // rows drawn at once; must be even for this panel
 static constexpr uint8_t kBright = 200, kDim = 40;
+static constexpr int kVolume = 75;  // 0..100
 static constexpr uint32_t kDimAfter = 45 * 1000, kOffAfter = 120 * 1000;
 
 static Arduino_DataBus* bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
@@ -20,6 +22,8 @@ static Arduino_CO5300* gfx = new Arduino_CO5300(bus, LCD_RESET, 0, kScreen, kScr
 static TouchDrvCST92xx touchPanel;
 static Preferences store;
 static App app;
+static Synth synth;
+static bool speakerOk = false;
 static bool touchOk = false;
 static volatile bool touchIrq = false;
 
@@ -48,7 +52,7 @@ static void saveNow() {
 static void loadSaved() {
   uint8_t d[App::kSaveSize];
   size_t n = store.getBytesLength("pets");
-  bool ok = n == sizeof d && store.getBytes("pets", d, n) == n && app.load(d, n);
+  bool ok = n && n <= sizeof d && store.getBytes("pets", d, n) == n && app.load(d, n);
   Serial.println(ok ? "save loaded" : "no save, starting fresh");
 }
 
@@ -195,6 +199,7 @@ void setup() {
 
   touchOk = startTouch();
   if (!touchOk) Serial.println("touch panel not found");
+  speakerOk = startSpeaker(synth, kVolume);
 
   app.begin(esp_random());
   store.begin("virtualpets");
@@ -211,6 +216,8 @@ void loop() {
   uint32_t now = millis(), dt = now - last;
   last = now;
   app.update(min<uint32_t>(dt, 100), dt * speed);  // pets keep living while the screen is off
+  for (Sfx s; app.nextSound(s);)
+    if (light != Light::Off) synth.play(s);  // stay quiet while the screen is off
   if (app.takeSaveRequest()) saveNow();
 
   uint32_t idle = millis() - lastActive;
@@ -221,9 +228,10 @@ void loop() {
 
   frames++;
   if (millis() - statAt >= 5000) {
-    Serial.printf("fps %.1f  draw %u ms  send %u ms  touch %s  free heap %u\n", frames * 1000.0f / (millis() - statAt),
+    Serial.printf("fps %.1f  draw %u ms  send %u ms  touch %s  speaker %s  free heap %u\n", frames * 1000.0f / (millis() - statAt),
                   unsigned(drawUs / 1000 / frames), unsigned(sendUs / 1000 / frames),
-                  touchOk ? touchPanel.getModelName() : "MISSING", unsigned(ESP.getFreeHeap()));
+                  touchOk ? touchPanel.getModelName() : "MISSING", speakerOk ? app.muted() ? "muted" : "on" : "MISSING",
+                  unsigned(ESP.getFreeHeap()));
     drawUs = sendUs = 0;
     frames = 0;
     statAt = millis();

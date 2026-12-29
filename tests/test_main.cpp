@@ -1,7 +1,10 @@
 // Game rule tests. Run with: make test
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <vector>
+#include <algorithm>
 
 #include "app.h"
 #include "tuning.h"
@@ -128,6 +131,81 @@ static void savingWorks() {
   CHECK(b.pet(0).state().full == 50 && b.pet(0).state().stage == Stage::Baby);
 }
 
+static void tapAt(App& a, float x, float y) {
+  a.touch(true, x, y);
+  a.update(33, 0);
+  a.touch(false, x, y);
+}
+
+static int heard(App& a, Sfx want) {
+  int n = 0;
+  for (Sfx s; a.nextSound(s);) n += s == want;
+  return n;
+}
+
+// Saves from before sound existed must keep the kids' pets.
+static void oldSavesStillLoad() {
+  App a, b;
+  a.begin(5);
+  b.begin(99);
+  a.update(33, 700 * 1000);
+  uint8_t d[App::kSaveSize];
+  a.save(d);
+  const size_t old = sizeof d - 4;
+  uint32_t one = 1, h = 2166136261u;
+  std::memcpy(d + 4, &one, 4);
+  for (size_t i = 0; i < old - 4; i++) h = (h ^ d[i]) * 16777619u;
+  std::memcpy(d + old - 4, &h, 4);
+  CHECK(b.load(d, old));
+  CHECK(b.pet(1).state().ageSec == 700 && !b.muted());
+}
+
+static void soundsFollowTheGame() {
+  App a;
+  a.begin(5);
+  a.update(33, 700 * 1000);
+  tapAt(a, 126, 235);
+  CHECK(heard(a, Sfx::Hatch) == 1);
+  for (int i = 0; i < 200; i++) a.update(33, 0);
+  tapAt(a, 84, 334);
+  CHECK(heard(a, Sfx::Tick) == 1);
+  tapAt(a, 138, 236);
+  CHECK(heard(a, Sfx::Munch) == 1);
+
+  a.goHome();
+  tapAt(a, 233, 408);  // mute
+  CHECK(a.muted());
+  tapAt(a, 340, 235);
+  Sfx s;
+  CHECK(!a.nextSound(s));
+  uint8_t d[App::kSaveSize];
+  a.save(d);
+  App b;
+  b.begin(1);
+  CHECK(b.load(d, sizeof d) && b.muted());
+}
+
+static void everySoundPlaysAndEnds() {
+  for (int i = 0; i < int(Sfx::Count); i++) {
+    Synth y;
+    y.play(Sfx(i));
+    int peak = 0, samples = 0;
+    int16_t buf[160];
+    while (y.active() && samples < Synth::kRate * 5) {
+      y.fill(buf, 160);
+      for (int16_t v : buf) peak = std::max(peak, std::abs(int(v)));
+      samples += 160;
+    }
+    CHECK(!y.active());
+    CHECK(peak > 4000 && peak < 32000);
+  }
+  Synth y;  // far more at once than there are voices or queue slots
+  for (int i = 0; i < 50; i++) y.play(Sfx::Hatch);
+  int16_t buf[160];
+  for (int i = 0; i < 500; i++) y.fill(buf, 160);
+  CHECK(!y.active());
+}
+
 static void startOverNeedsTwoHolds() {
   App a;
   a.begin(5);
@@ -184,6 +262,9 @@ int main() {
   needsAndCare();
   sleeping();
   savingWorks();
+  oldSavesStillLoad();
+  soundsFollowTheGame();
+  everySoundPlaysAndEnds();
   startOverNeedsTwoHolds();
   stripsMatchFullFrame();
   std::printf(failures ? "%d check(s) FAILED\n" : "all tests passed\n", failures);

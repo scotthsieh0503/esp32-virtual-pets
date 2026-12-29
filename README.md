@@ -26,6 +26,8 @@ delete it to start fresh.
 - The circles at the top are food, happiness, energy and cleanliness.
 - Pets can get sad or sick, but they never die and can always be made better.
 - Both pets live at the same time, but only while the board is on. Time stops when it is off.
+- The speaker button on the first screen turns sound off and on. The board is also silent
+  while its screen is off. Loudness is `kVolume` in `src/main.cpp`.
 - Hold a pet's name for two seconds to start that pet over.
 
 ## Where things are
@@ -37,6 +39,7 @@ delete it to start fresh.
 | `lib/petcore/src/app.*` | Screens, touch, animation, star game, saving |
 | `lib/petcore/src/art.*` | Drawings of pets, food, icons, scenery |
 | `lib/petcore/src/canvas.*` | Shape and text renderer |
+| `lib/petcore/src/sound.*` | Sound effects, written as short lists of notes |
 | `emulator/`, `src/` | Desktop window / board hardware |
 
 If you change `PetState`, bump `kSaveVersion` in `app.cpp`; old saves are then ignored.

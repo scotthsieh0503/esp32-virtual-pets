@@ -18,3 +18,11 @@
 #define TP_ADDR 0x5A
 
 #define BTN_BOOT 0  // low while pressed
+
+// Speaker: ES8311 codec (setup over I2C, samples over I2S) and an amplifier
+#define I2S_MCLK 16
+#define I2S_BCLK 9
+#define I2S_LRCK 45
+#define I2S_DOUT 8
+#define ES8311_ADDR 0x18
+#define AMP_ENABLE 46

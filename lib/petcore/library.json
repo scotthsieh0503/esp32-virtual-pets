@@ -1,0 +1,5 @@
+{
+  "name": "petcore",
+  "version": "0.1.0",
+  "build": { "flags": ["-O3", "-fno-math-errno", "-fno-trapping-math", "-freciprocal-math"] }
+}

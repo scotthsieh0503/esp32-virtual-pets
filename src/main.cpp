@@ -6,6 +6,8 @@
 #include <TouchDrvCSTXXX.hpp>
 #include <Wire.h>
 
+#include <sys/time.h>
+
 #include <atomic>
 
 #include "app.h"
@@ -13,8 +15,7 @@
 #include "speaker.h"
 
 static constexpr int kStrip = 58;  // rows drawn at once; must be even for this panel
-static constexpr uint8_t kBright = 200, kDim = 40;
-static constexpr int kVolume = 75;  // 0..100
+static constexpr int kCodecVolume = 75;  // speaker chip, 0..100; 75 is its neutral level
 static constexpr uint32_t kDimAfter = 45 * 1000, kOffAfter = 120 * 1000;
 
 static Arduino_DataBus* bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
@@ -29,18 +30,36 @@ static volatile bool touchIrq = false;
 
 enum class Light : uint8_t { On, Dim, Off };
 static Light light = Light::On;
+static int backlight = -1;  // last value sent to the panel
 static uint32_t lastActive = 0;
+static bool switchedOff = false;   // by the power button; touching won't wake it
 static bool swallowTouch = false;  // the touch that wakes the screen does nothing else
 static uint32_t speed = 1;         // serial command "speed N"
 
 static void IRAM_ATTR onTouch() { touchIrq = true; }
 
 static void setLight(Light l) {
-  if (l == light) return;
-  if (light == Light::Off) gfx->displayOn();
-  if (l == Light::Off) gfx->displayOff();
-  else gfx->setBrightness(l == Light::On ? kBright : kDim);
-  light = l;
+  if (l != light) {
+    if (light == Light::Off) gfx->displayOn();
+    if (l == Light::Off) gfx->displayOff();
+    light = l;
+  }
+  if (l == Light::Off) return;
+  int b = lround(255 * pow(app.brightness() / 10.0, 1.1));
+  if (l == Light::Dim) b = max(8, b / 5);
+  if (b != backlight) gfx->setBrightness(backlight = b);
+}
+
+// The board has no clock chip: the ESP32 keeps time while powered, and starts
+// from zero after a power-off, which we report as "not known".
+static constexpr time_t kClockBase = 1704067200;  // any midnight; the date isn't used
+static int clockMinutes() {
+  time_t t = time(nullptr);
+  return t < kClockBase ? -1 : t % 86400 / 60;
+}
+static void setClockMinutes(int m) {
+  timeval tv = {kClockBase + m * 60, 0};
+  settimeofday(&tv, nullptr);
 }
 
 static void saveNow() {
@@ -57,14 +76,31 @@ static void loadSaved() {
 }
 
 static void wake() {
+  switchedOff = false;
   if (light == Light::Off) swallowTouch = true;
   lastActive = millis();
   setLight(Light::On);
 }
 
+static void togglePower() {
+  if (light == Light::Off) {
+    wake();
+    swallowTouch = false;
+  } else {
+    app.touch(false, 0, 0);  // let go of anything being held
+    switchedOff = true;
+  }
+  Serial.printf("power button: screen %s\n", switchedOff ? "off" : "on");
+}
+
 static void handleTouch(bool down, int x, int y) {
   static bool was = false;
   static int lx = 0, ly = 0;
+  if (switchedOff) {
+    swallowTouch = down;  // a finger still down when it comes back on does nothing
+    was = down;
+    return;
+  }
   if (down) {
     if (!was) { wake(); Serial.printf("touch %d %d\n", x, y); }
     lastActive = millis();
@@ -88,21 +124,40 @@ static void readTouch() {
   handleTouch(down, down ? x[0] : 0, down ? y[0] : 0);
 }
 
-static void readButton() {
-  static bool was = false;
-  static uint32_t changed = 0;
-  bool is = digitalRead(BTN_BOOT) == LOW;
-  if (is == was || millis() - changed < 40) return;
-  changed = millis();
-  was = is;
-  if (!is) return;
-  bool asleep = light == Light::Off;
-  wake();
-  swallowTouch = false;
-  if (!asleep) app.goHome();
+struct Button {
+  int pin, pressed;  // level while pressed
+  bool was = false;
+  uint32_t changed = 0;
+  void begin(int mode) { pinMode(pin, mode); was = digitalRead(pin) == pressed; }
+  // 1 = just pressed, -1 = just released. heldMs is how long the last state lasted.
+  int poll(uint32_t& heldMs) {
+    bool is = digitalRead(pin) == pressed;
+    if (is == was || millis() - changed < 40) return 0;
+    heldMs = millis() - changed;
+    changed = millis();
+    was = is;
+    return is ? 1 : -1;
+  }
+};
+static Button bootButton{BTN_BOOT, LOW}, powerButton{BTN_PWR, HIGH};
+
+static void readButtons() {
+  uint32_t held = 0;
+  if (bootButton.poll(held) == 1) {
+    bool dark = light == Light::Off;
+    wake();
+    swallowTouch = false;
+    if (!dark) app.goHome();
+  }
+  // Act on release of a short press: the press that starts the board, and the long
+  // hold that shuts it down, shouldn't also flip the screen.
+  static bool pressSeen = false;
+  int p = powerButton.poll(held);
+  if (p == 1) pressSeen = true;
+  if (p == -1 && pressSeen && held < 1500) togglePower();
 }
 
-// Handy while developing: "tap X Y", "speed N", "home" over USB serial.
+// Handy while developing: "tap X Y", "speed N", "home", "power", "time HH:MM" over USB serial.
 static void readSerial() {
   static char line[40];
   static size_t n = 0;
@@ -117,6 +172,11 @@ static void readSerial() {
     int a, b;
     if (sscanf(line, "tap %d %d", &a, &b) == 2) { wake(); swallowTouch = false; app.touch(true, a, b); app.touch(false, a, b); }
     else if (sscanf(line, "speed %d", &a) == 1) speed = constrain(a, 1, 600);
+    else if (sscanf(line, "time %d:%d", &a, &b) == 2 && a >= 0 && a < 24 && b >= 0 && b < 60) {
+      setClockMinutes(a * 60 + b);
+      Serial.printf("clock set to %02d:%02d\n", a, b);
+    }
+    else if (!strcmp(line, "power")) togglePower();
     else if (!strcmp(line, "home")) { wake(); swallowTouch = false; app.goHome(); }
   }
 }
@@ -188,18 +248,19 @@ static bool startTouch() {
 void setup() {
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);  // never stall the game when no computer is listening
-  pinMode(BTN_BOOT, INPUT_PULLUP);
+  bootButton.begin(INPUT_PULLUP);
+  powerButton.begin(INPUT);
 
   bool ready = startDrawing();
   if (!ready || !gfx->begin()) {
     for (;;) { Serial.println(ready ? "display failed to start" : "out of memory"); delay(2000); }
   }
   gfx->fillScreen(0);
-  gfx->setBrightness(kBright);
+  gfx->setBrightness(0);  // the first frame sets the real level
 
   touchOk = startTouch();
   if (!touchOk) Serial.println("touch panel not found");
-  speakerOk = startSpeaker(synth, kVolume);
+  speakerOk = startSpeaker(synth, kCodecVolume);
 
   app.begin(esp_random());
   store.begin("virtualpets");
@@ -210,25 +271,29 @@ void setup() {
 void loop() {
   static uint32_t last = millis(), frames = 0, statAt = millis();
   readSerial();
-  readButton();
+  readButtons();
   readTouch();
 
   uint32_t now = millis(), dt = now - last;
   last = now;
+  app.setClock(clockMinutes());
   app.update(min<uint32_t>(dt, 100), dt * speed);  // pets keep living while the screen is off
+  if (int m; app.takeClockChange(m)) setClockMinutes(m);
+  synth.setVolume(app.volume());
   for (Sfx s; app.nextSound(s);)
     if (light != Light::Off) synth.play(s);  // stay quiet while the screen is off
   if (app.takeSaveRequest()) saveNow();
 
   uint32_t idle = millis() - lastActive;
-  setLight(idle > kOffAfter ? Light::Off : idle > kDimAfter ? Light::Dim : Light::On);
+  setLight(switchedOff || idle > kOffAfter ? Light::Off : idle > kDimAfter ? Light::Dim : Light::On);
   if (light == Light::Off) { delay(30); return; }
 
   drawFrame();
 
   frames++;
   if (millis() - statAt >= 5000) {
-    Serial.printf("fps %.1f  draw %u ms  send %u ms  touch %s  speaker %s  free heap %u\n", frames * 1000.0f / (millis() - statAt),
+    Serial.printf("fps %.1f  clock %d  light %d  volume %d  draw %u ms  send %u ms  touch %s  speaker %s  free heap %u\n", frames * 1000.0f / (millis() - statAt),
+                  clockMinutes(), backlight, app.volume(),
                   unsigned(drawUs / 1000 / frames), unsigned(sendUs / 1000 / frames),
                   touchOk ? touchPanel.getModelName() : "MISSING", speakerOk ? app.muted() ? "muted" : "on" : "MISSING",
                   unsigned(ESP.getFreeHeap()));

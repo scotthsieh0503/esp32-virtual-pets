@@ -49,6 +49,12 @@ static_assert(sizeof clips / sizeof *clips == size_t(Sfx::Count), "one clip per 
 
 }  // namespace
 
+void Synth::setVolume(int level) {
+  // Loudness is heard in decibels, so equal steps need a curve.
+  float db = (level - 7) * (level > 7 ? 1.4f : 4.0f);  // any louder would distort
+  gain_ = level <= 0 ? 0 : std::pow(10.0f, db / 20);
+}
+
 void Synth::play(Sfx s) {
   uint8_t in = in_.load(std::memory_order_relaxed), nxt = (in + 1) % sizeof queue_;
   if (nxt == out_.load(std::memory_order_acquire)) return;  // full: skip it
@@ -108,11 +114,12 @@ void Synth::fill(int16_t* out, int samples) {
     o = (o + 1) % sizeof queue_;
     out_.store(o, std::memory_order_release);
   }
+  const float gain = 0.7f * gain_;
   for (int i = 0; i < samples; i++) {
     float s = 0;
     for (Voice& v : voices_)
       if (v.note) s += next(v);
-    s *= 0.7f;
+    s *= gain;
     out[i] = int16_t((s > 1 ? 1 : s < -1 ? -1 : s) * 32000);
   }
 }

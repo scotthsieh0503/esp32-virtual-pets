@@ -18,6 +18,7 @@
 #define TP_ADDR 0x5A
 
 #define BTN_BOOT 0  // low while pressed
+#define BTN_PWR 3   // high while pressed; a long hold is handled by the power chip
 
 // Speaker: ES8311 codec (setup over I2C, samples over I2S) and an amplifier
 #define I2S_MCLK 16

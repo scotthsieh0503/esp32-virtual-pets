@@ -17,6 +17,7 @@ static_assert(std::is_trivially_copyable<PetState>::value, "PetState is saved by
 constexpr uint32_t kMagic = 0x50455453;  // "PETS"
 constexpr uint32_t kSaveVersion = 2;  // 1 had no settings; load() still accepts it
 constexpr size_t kSaveSizeV1 = App::kSaveSize - 4;
+// Settings word: bit 0 muted, bits 1-2 chosen pet + 1 (0 = none), bits 4-7 volume, bits 8-11 brightness (0 = older save).
 constexpr uint32_t kFlagMuted = 1;
 constexpr uint32_t kAutosaveMs = 60 * 1000;
 constexpr float kGameMs = 20000;
@@ -30,11 +31,19 @@ constexpr float kBtnR = 36;
 const Pt kBtn[kButtons] = {{84, 334}, {148, 392}, {233, 414}, {318, 392}, {382, 334}};
 const Color kBtnCol[kButtons] = {rgb(0xFF8A5C), rgb(0xF2B632), rgb(0x4DB6E8), rgb(0x7E78D8), rgb(0xEF5F7A)};
 
-constexpr Pt kArrowL = {34, 233}, kArrowR = {432, 233};
+constexpr Pt kHomeGear = {431, 233};  // settings, while with a pet
 constexpr Pt kMenuA = {138, 236}, kMenuB = {328, 236}, kBack = {233, 398};
 constexpr Pt kYes = {140, 310}, kNo = {326, 310};
 constexpr float kMenuR = 74;
-constexpr Pt kSpeaker = {kMid, 408};
+constexpr Pt kSpeaker = {196, 408}, kGear = {270, 408};
+
+// Settings screen
+constexpr float kBarL = 138, kBarR = 388;
+constexpr float kBarY[2] = {118, 180};  // volume, brightness
+constexpr Pt kDone = {kMid, 410};
+constexpr Pt kAmPm = {334, 292};
+struct ClockArrow { Pt at; int step; };  // minutes
+constexpr ClockArrow kArrows[4] = {{{143, 246}, 60}, {{143, 338}, -60}, {{233, 246}, 1}, {{233, 338}, -1}};
 
 bool near(float x, float y, Pt p, float r) {
   return (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y) <= r * r;
@@ -50,6 +59,36 @@ void label(Canvas& c, const char* s, float y, float size) {
   float w = Canvas::textWidth(s, size) + size * 1.6f;
   c.rrect(kMid - w / 2, y - size * 0.55f, w, size * 2.1f, size, kInk, 0.72f);
   c.text(s, kMid, y, size, kWhite);
+}
+
+void chevron(Canvas& c, Pt p, bool up, Color col) {
+  float d = up ? 5 : -5;
+  c.capsule({p.x - 9, p.y + d}, {p.x, p.y - d}, 3.6f, 3.6f, col);
+  c.capsule({p.x + 9, p.y + d}, {p.x, p.y - d}, 3.6f, 3.6f, col);
+}
+
+void speakerIcon(Canvas& c, Pt k, bool muted) {
+  c.rrect(k.x - 15, k.y - 5, 10, 10, 2, kWhite);
+  const Pt cone[4] = {{k.x - 9, k.y - 4}, {k.x + 1, k.y - 12}, {k.x + 1, k.y + 12}, {k.x - 9, k.y + 4}};
+  c.poly(cone, 4, kWhite);
+  if (muted) {
+    c.capsule({k.x + 7, k.y - 5}, {k.x + 16, k.y + 5}, 1.8f, 1.8f, kWhite);
+    c.capsule({k.x + 16, k.y - 5}, {k.x + 7, k.y + 5}, 1.8f, 1.8f, kWhite);
+  } else {
+    c.curve({k.x + 6, k.y - 5}, {k.x + 10, k.y}, {k.x + 6, k.y + 5}, 3, kWhite);
+    c.curve({k.x + 11, k.y - 9}, {k.x + 18, k.y}, {k.x + 11, k.y + 9}, 3, kWhite);
+  }
+}
+
+void gearButton(Canvas& c, Pt g, float r) {
+  const Color teal = rgb(0x4FA8C9);
+  c.circle(g.x, g.y, r, teal);
+  for (int i = 0; i < 4; i++) {
+    float a = i * 0.7854f, cx = std::cos(a) * 14, cy = std::sin(a) * 14;
+    c.capsule({g.x - cx, g.y - cy}, {g.x + cx, g.y + cy}, 3.4f, 3.4f, kWhite);
+  }
+  c.circle(g.x, g.y, 11.5f, kWhite);
+  c.circle(g.x, g.y, 5, teal);
 }
 
 void backButton(Canvas& c) {
@@ -79,7 +118,7 @@ void App::save(uint8_t* out) const {
   std::memcpy(out + 4, &kSaveVersion, 4);
   std::memcpy(out + 8, &pets_[0].state(), sizeof(PetState));
   std::memcpy(out + 8 + sizeof(PetState), &pets_[1].state(), sizeof(PetState));
-  uint32_t flags = muted_ ? kFlagMuted : 0;
+  uint32_t flags = (muted_ ? kFlagMuted : 0) | uint32_t(chosen_ + 1) << 1 | uint32_t(volume_) << 4 | uint32_t(brightness_) << 8;
   std::memcpy(out + 8 + 2 * sizeof(PetState), &flags, 4);
   uint32_t sum = checksum(out, kSaveSize - 4);
   std::memcpy(out + kSaveSize - 4, &sum, 4);
@@ -94,16 +133,22 @@ bool App::load(const uint8_t* d, size_t n) {
   if (magic != kMagic || ver != (n == kSaveSize ? kSaveVersion : 1) || sum != checksum(d, n - 4)) return false;
   if (ver >= 2) std::memcpy(&flags, d + 8 + 2 * sizeof(PetState), 4);
   muted_ = flags & kFlagMuted;
+  if (int b = flags >> 8 & 15) {
+    brightness_ = std::min(b, 10);
+    volume_ = std::min<int>(flags >> 4 & 15, 10);
+  }
   for (int i = 0; i < 2; i++) {
     PetState s;
     std::memcpy(&s, d + 8 + i * sizeof(PetState), sizeof s);
     pets_[i].restore(s);
   }
+  chosen_ = std::min<int>(flags >> 1 & 3, 2) - 1;
+  if (chosen_ >= 0) open(chosen_);
   return true;
 }
 
 void App::sound(Sfx s) {
-  if (!muted_ && soundCount_ < int(sizeof sounds_ / sizeof *sounds_)) sounds_[soundCount_++] = s;
+  if (!muted() && soundCount_ < int(sizeof sounds_ / sizeof *sounds_)) sounds_[soundCount_++] = s;
 }
 
 bool App::nextSound(Sfx& s) {
@@ -134,6 +179,48 @@ float App::rnd(float lo, float hi) {
   return lo + (hi - lo) * ((rng_ >> 8) / 16777216.0f);
 }
 
+// --- Settings ----------------------------------------------------------------
+
+bool App::takeClockChange(int& m) {
+  if (!clockChanged_) return false;
+  clockChanged_ = false;
+  m = clock_;
+  return true;
+}
+
+void App::toggleMute() {
+  muted_ = !muted();
+  if (!muted_ && !volume_) volume_ = 3;
+  wantSave_ = true;
+  sound(Sfx::Morning);
+}
+
+void App::slide(float x) {
+  int v = int(std::lround((x - kBarL) / (kBarR - kBarL) * 10));
+  int& value = slider_ ? brightness_ : volume_;
+  v = std::max(slider_ ? 1 : 0, std::min(v, 10));  // never let the screen go black
+  if (v == value) return;
+  value = v;
+  if (!slider_) { muted_ = false; sound(Sfx::Pop); }
+}
+
+bool App::adjustClock() {
+  for (const ClockArrow& a : kArrows)
+    if (near(x0_, y0_, a.at, 33)) {
+      int now = clock_ < 0 ? 12 * 60 : clock_;
+      if (a.step == 60 || a.step == -60) now += a.step;
+      else now = now / 60 * 60 + (now % 60 + a.step + 60) % 60;  // minutes don't carry into hours
+      clock_ = (now + 1440) % 1440;
+      clockChanged_ = true;
+      return true;
+    }
+  return false;
+}
+
+void App::clockText(char out[12]) const {
+  std::snprintf(out, 12, "%d:%02d %s", (clock_ / 60 + 11) % 12 + 1, clock_ % 60, clock_ < 720 ? "AM" : "PM");
+}
+
 // --- Touch -------------------------------------------------------------------
 
 bool App::held(float x, float y, float r) const {
@@ -144,6 +231,11 @@ void App::touch(bool down, float x, float y) {
   if (down && !down_) {
     down_ = true; moved_ = false; downMs_ = 0;
     x0_ = x_ = x; y0_ = y_ = y;
+    repeated_ = false;
+    slider_ = -1;
+    if (screen_ == Screen::Settings)
+      for (int i = 0; i < 2; i++)
+        if (std::fabs(y - kBarY[i]) < 28 && x > kBarL - 25) { slider_ = i; slide(x); }
     if (screen_ == Screen::Game)
       for (Star& s : stars_)
         if (s.on && near(x, y, {s.x, s.y}, 50)) {
@@ -156,10 +248,12 @@ void App::touch(bool down, float x, float y) {
   } else if (down) {
     x_ = x; y_ = y;
     if (std::fabs(x - x0_) + std::fabs(y - y0_) > 30) moved_ = true;
+    if (slider_ >= 0) slide(x);
     if (moved_ && screen_ == Screen::Home) rub(x, y);
   } else if (down_) {
     down_ = false;
-    if (!moved_ && downMs_ < 900) tap(x0_, y0_);
+    if (slider_ >= 0) { slider_ = -1; wantSave_ = true; return; }
+    if (!repeated_ && !moved_ && downMs_ < 900) tap(x0_, y0_);
   }
 }
 
@@ -176,13 +270,14 @@ void App::rub(float x, float y) {
 }
 
 void App::goHome() {
-  show(Screen::Select);
+  show(chosen_ < 0 ? Screen::Select : Screen::Home);
   anim_ = Anim::None;
   wantSave_ = true;
 }
 
 void App::open(int i) {
-  cur_ = i;
+  cur_ = chosen_ = i;
+  wantSave_ = true;
   anim_ = Anim::None;
   toastMs_ = loveMs_ = 0;
   for (Particle& p : sparks_) p.life = 0;
@@ -194,15 +289,21 @@ void App::open(int i) {
 void App::tap(float x, float y) {
   switch (screen_) {
     case Screen::Select:
-      if (near(x, y, kSpeaker, 42)) {
-        muted_ = !muted_;
-        wantSave_ = true;
-        sound(Sfx::Morning);
+      if (near(x, y, kSpeaker, 36)) {
+        toggleMute();
+      } else if (near(x, y, kGear, 36)) {
+        sound(Sfx::Tick);
+        settingsFrom_ = Screen::Select;
+        show(Screen::Settings);
       } else if (y > 110 && y < 362) open(x < kMid ? 0 : 1);
       break;
     case Screen::Home:
       if (anim_ == Anim::Celebrate) return;
-      if (near(x, y, kArrowL, 44) || near(x, y, kArrowR, 44)) return open(1 - cur_);
+      if (near(x, y, kHomeGear, 40)) {
+        sound(Sfx::Tick);
+        settingsFrom_ = Screen::Home;
+        return show(Screen::Settings);
+      }
       if (!active().isEgg())
         for (int i = 0; i < kButtons; i++)
           if (near(x, y, kBtn[i], kBtnR + 6)) return press(i);
@@ -216,6 +317,19 @@ void App::tap(float x, float y) {
       else if (near(x, y, kBack, 50)) { sound(Sfx::Tick); show(Screen::Home); }
       break;
     }
+    case Screen::Settings:
+      if (adjustClock()) sound(Sfx::Tick);
+      else if (near(x, y, {92, kBarY[0]}, 30)) toggleMute();
+      else if (near(x, y, kAmPm, 40)) {
+        clock_ = ((clock_ < 0 ? 12 * 60 : clock_) + 720) % 1440;
+        clockChanged_ = true;
+        sound(Sfx::Tick);
+      } else if (near(x, y, kDone, 40)) {
+        sound(Sfx::Tick);
+        wantSave_ = true;
+        show(settingsFrom_);  // back to where the gear was tapped
+      }
+      break;
     case Screen::Reset:
       if (near(x, y, kNo, 66)) { sound(Sfx::Tick); show(Screen::Home); }
       break;
@@ -316,8 +430,8 @@ void App::update(uint32_t ms, uint32_t gameMs) {
 
   gameMs_ += gameMs;
   for (; gameMs_ >= 1000; gameMs_ -= 1000)
-    for (int i = 0; i < 2; i++)
-      if (uint32_t ev = pets_[i].tick()) events(i, ev);
+    if (chosen_ >= 0)  // the pet nobody picked waits, so it can't go hungry unseen
+      if (uint32_t ev = pets_[chosen_].tick()) events(chosen_, ev);
 
   if (screen_ == Screen::Home && pending_[cur_] && anim_ == Anim::None) celebrate();
 
@@ -335,11 +449,16 @@ void App::update(uint32_t ms, uint32_t gameMs) {
     else if (armed_ && held(kYes.x, kYes.y, 58) && (holdMs_ += ms) > kHoldMs) {
       pets_[cur_].reset(cur_ ? Species::Panda : Species::Dino, uint32_t(rnd(1, 1e7f)));
       pending_[cur_] = 0;
-      wantSave_ = true;
-      open(cur_);
+      chosen_ = -1;
+      goHome();  // choose again
     }
   } else {
     holdMs_ = 0;
+  }
+
+  // Holding a clock arrow keeps it moving.
+  if (screen_ == Screen::Settings && down_ && !moved_ && slider_ < 0 && downMs_ > 450) {
+    if ((repeatMs_ += ms) >= 90 && adjustClock()) { repeatMs_ = 0; repeated_ = true; }
   }
 
   if (screen_ == Screen::Game) {
@@ -401,6 +520,7 @@ void App::render(Canvas& c) const {
     case Screen::Game: drawGame(c); break;
     case Screen::Result: drawResult(c); break;
     case Screen::Reset: drawReset(c); break;
+    case Screen::Settings: drawSettings(c); break;
   }
 }
 
@@ -427,19 +547,49 @@ void App::drawSelect(Canvas& c) const {
       c.text("!", x + (i ? 58 : -58), 149 - b, 18, kWhite, 1.4f);
     }
   }
-  // Sound on/off
-  const Pt k = kSpeaker;
-  c.circle(k.x, k.y, held(k.x, k.y, 42) ? 25 : 28, muted_ ? rgb(0x6B5A94) : rgb(0xFF7FA3));
-  c.rrect(k.x - 15, k.y - 5, 10, 10, 2, kWhite);
-  const Pt cone[4] = {{k.x - 9, k.y - 4}, {k.x + 1, k.y - 12}, {k.x + 1, k.y + 12}, {k.x - 9, k.y + 4}};
-  c.poly(cone, 4, kWhite);
-  if (muted_) {
-    c.capsule({k.x + 7, k.y - 5}, {k.x + 16, k.y + 5}, 1.8f, 1.8f, kWhite);
-    c.capsule({k.x + 16, k.y - 5}, {k.x + 7, k.y + 5}, 1.8f, 1.8f, kWhite);
-  } else {
-    c.curve({k.x + 6, k.y - 5}, {k.x + 10, k.y}, {k.x + 6, k.y + 5}, 3, kWhite);
-    c.curve({k.x + 11, k.y - 9}, {k.x + 18, k.y}, {k.x + 11, k.y + 9}, 3, kWhite);
+  const Pt k = kSpeaker, g = kGear;
+  c.circle(k.x, k.y, held(k.x, k.y, 36) ? 25 : 28, muted() ? rgb(0x6B5A94) : rgb(0xFF7FA3));
+  speakerIcon(c, k, muted());
+  gearButton(c, g, held(g.x, g.y, 36) ? 25 : 28);
+  if (clock_ >= 0) {
+    char t[12];
+    clockText(t);
+    c.text(t, kMid, 25, 14, rgb(0xCDBFFF), 1.1f);
   }
+}
+
+void App::drawSettings(Canvas& c) const {
+  c.rows(0, kScreen, rgb(0x20465E), rgb(0x2B2F5E));
+  c.text("SETTINGS", kMid, 46, 21, kWhite);
+  const Color fill[2] = {rgb(0xFF7FA3), kGold};
+  for (int i = 0; i < 2; i++) {
+    float y = kBarY[i], x = kBarL + (kBarR - kBarL) * (i ? brightness_ : volume_) / 10;
+    if (i) drawIcon(c, Icon::Wake, 94, y, 0.95f, kWhite);
+    else speakerIcon(c, {92, y}, muted());
+    c.capsule({kBarL, y}, {kBarR, y}, 8, 8, rgb(0x17233F));
+    c.capsule({kBarL, y}, {x, y}, 8, 8, !i && muted() ? rgb(0x7B7F9E) : fill[i]);
+    c.circle(x, y, slider_ == i ? 21 : 18, kWhite);
+  }
+
+  for (int i = 0; i < 4; i++) {
+    Pt p = kArrows[i].at;
+    c.circle(p.x, p.y, held(p.x, p.y, 33) ? 21 : 24, rgb(0x4FA8C9));
+    chevron(c, p, kArrows[i].step > 0, kWhite);
+  }
+  char h[4] = "--", m[4] = "--";
+  if (clock_ >= 0) {
+    std::snprintf(h, sizeof h, "%d", (clock_ / 60 + 11) % 12 + 1);
+    std::snprintf(m, sizeof m, "%02d", clock_ % 60);
+  }
+  c.text(h, 143, 277, 30, kWhite);
+  c.text(":", 188, 277, 30, kWhite);
+  c.text(m, 233, 277, 30, kWhite);
+  c.circle(kAmPm.x, kAmPm.y, held(kAmPm.x, kAmPm.y, 40) ? 29 : 33, clock_ >= 720 ? rgb(0x7E78D8) : rgb(0xF2B632));
+  c.text(clock_ < 0 ? "--" : clock_ < 720 ? "AM" : "PM", kAmPm.x, kAmPm.y - 9, 18, kWhite, 1.1f);
+
+  c.circle(kDone.x, kDone.y, held(kDone.x, kDone.y, 40) ? 28 : 32, rgb(0x57B65A));
+  c.capsule({kDone.x - 12, kDone.y + 1}, {kDone.x - 3, kDone.y + 10}, 3.8f, 3.8f, kWhite);
+  c.capsule({kDone.x - 3, kDone.y + 10}, {kDone.x + 13, kDone.y - 9}, 3.8f, 3.8f, kWhite);
 }
 
 void App::drawHud(Canvas& c) const {
@@ -518,14 +668,9 @@ void App::drawHome(Canvas& c) const {
     }
   drawSparks(c);
 
-  for (int side = 0; side < 2; side++) {
-    Pt a = side ? kArrowR : kArrowL;
-    float d = side ? 1 : -1;
-    c.circle(a.x, a.y, held(a.x, a.y, 44) ? 22 : 25, kWhite, 0.85f);
-    c.capsule({a.x - 4 * d, a.y - 10}, {a.x + 6 * d, a.y}, 3.6f, 3.6f, kInk);
-    c.capsule({a.x - 4 * d, a.y + 10}, {a.x + 6 * d, a.y}, 3.6f, 3.6f, kInk);
-  }
-  if (pets_[1 - cur_].needsHelp()) c.circle(kArrowR.x - 14, kArrowR.y - 24, 9, rgb(0xFF4D6A));
+  float gr = held(kHomeGear.x, kHomeGear.y, 40) ? 22 : 25;
+  c.circle(kHomeGear.x, kHomeGear.y, gr + 3, kWhite);
+  gearButton(c, kHomeGear, gr);
 
   if (p.isEgg()) {
     label(c, p.title(), 74, 18);
@@ -533,6 +678,11 @@ void App::drawHome(Canvas& c) const {
     c.text("TO KEEP IT WARM", kMid, 418, 12, kWhite, 1.15f);
   } else {
     drawHud(c);
+    if (clock_ >= 0) {
+      char t[12];
+      clockText(t);
+      c.text(t, kMid, 14, 11, s.asleep ? kWhite : kInk, 1.2f);
+    }
     label(c, toastMs_ > 0 ? toast_ : p.title(), 105, 15);
   }
 }

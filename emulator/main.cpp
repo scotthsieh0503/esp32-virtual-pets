@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <iostream>
 #include <random>
@@ -53,6 +54,12 @@ static void screenshot(const App& app, const std::string& path) {
   SDL_FreeSurface(s);
 }
 
+static int macMinutes() {
+  std::time_t t = std::time(nullptr);
+  std::tm* l = std::localtime(&t);
+  return l->tm_hour * 60 + l->tm_min;
+}
+
 static void audioCallback(void* synth, Uint8* out, int bytes) {
   static_cast<Synth*>(synth)->fill(reinterpret_cast<int16_t*>(out), bytes / 2);
 }
@@ -94,6 +101,7 @@ static int runScript(const char* path) {
     }
     else if (cmd == "wait") { int ms = 0; a >> ms; run(ms, 1); }
     else if (cmd == "skip") { int sec = 0; a >> sec; app.update(33, sec * 1000); }
+    else if (cmd == "clock") { int m = 0; a >> m; app.setClock(m); }
     else if (cmd == "home") app.goHome();
     else if (cmd == "shot") { a >> file; screenshot(app, file); }
     else { std::cerr << "unknown command: " << line << "\n"; return 1; }
@@ -121,7 +129,7 @@ int main(int argc, char** argv) {
   SDL_AudioDeviceID audio = openAudio(synth);
 
   const int speeds[] = {1, 10, 60, 600};
-  int speed = 0;
+  int speed = 0, clockOffset = 0;
   bool running = true, down = false;
   float mx = 0, my = 0;
   auto title = [&] {
@@ -153,7 +161,13 @@ int main(int argc, char** argv) {
     }
     uint32_t now = SDL_GetTicks(), dt = std::min<uint32_t>(now - last, 100);
     last = now;
+    app.setClock((macMinutes() + clockOffset) % 1440);
     app.update(dt, dt * speeds[speed]);
+    // Changing the clock here only affects the emulator, not this computer.
+    if (int m; app.takeClockChange(m)) clockOffset = (m - macMinutes() + 1440) % 1440;
+    synth.setVolume(app.volume());
+    Uint8 light = Uint8(55 + 20 * app.brightness());
+    SDL_SetTextureColorMod(tex, light, light, light);
     for (Sfx s; app.nextSound(s);) synth.play(s);
     if (app.takeSaveRequest()) saveTo(app, saveFile);
 

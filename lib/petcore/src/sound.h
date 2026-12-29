@@ -16,6 +16,7 @@ class Synth {
   static constexpr int kRate = 16000;
   void play(Sfx s);
   void fill(int16_t* out, int samples);  // mono
+  void setVolume(int level);             // 0..10, 7 is normal loudness
   bool active() const;                   // call from the fill() side only
 
  private:
@@ -29,5 +30,6 @@ class Synth {
   Voice voices_[3];
   uint8_t queue_[8] = {};
   std::atomic<uint8_t> in_{0}, out_{0};
+  std::atomic<float> gain_{1};
   uint32_t rng_ = 0x1234567;
 };

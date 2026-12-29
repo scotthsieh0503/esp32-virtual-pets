@@ -110,10 +110,17 @@ static void sleeping() {
   CHECK(!p.state().asleep);
 }
 
+static void tapAt(App& a, float x, float y) {
+  a.touch(true, x, y);
+  a.update(33, 0);
+  a.touch(false, x, y);
+}
+
 static void savingWorks() {
   App a, b;
   a.begin(5);
   b.begin(99);
+  tapAt(a, 126, 235);
   a.update(33, 700 * 1000);
   uint8_t d[App::kSaveSize];
   a.save(d);
@@ -131,12 +138,6 @@ static void savingWorks() {
   CHECK(b.pet(0).state().full == 50 && b.pet(0).state().stage == Stage::Baby);
 }
 
-static void tapAt(App& a, float x, float y) {
-  a.touch(true, x, y);
-  a.update(33, 0);
-  a.touch(false, x, y);
-}
-
 static int heard(App& a, Sfx want) {
   int n = 0;
   for (Sfx s; a.nextSound(s);) n += s == want;
@@ -148,6 +149,7 @@ static void oldSavesStillLoad() {
   App a, b;
   a.begin(5);
   b.begin(99);
+  tapAt(a, 340, 235);
   a.update(33, 700 * 1000);
   uint8_t d[App::kSaveSize];
   a.save(d);
@@ -157,14 +159,14 @@ static void oldSavesStillLoad() {
   for (size_t i = 0; i < old - 4; i++) h = (h ^ d[i]) * 16777619u;
   std::memcpy(d + old - 4, &h, 4);
   CHECK(b.load(d, old));
-  CHECK(b.pet(1).state().ageSec == 700 && !b.muted());
+  CHECK(b.pet(1).state().ageSec == 700 && !b.muted() && b.chosen() == -1);
 }
 
 static void soundsFollowTheGame() {
   App a;
   a.begin(5);
-  a.update(33, 700 * 1000);
   tapAt(a, 126, 235);
+  a.update(33, 700 * 1000);
   CHECK(heard(a, Sfx::Hatch) == 1);
   for (int i = 0; i < 200; i++) a.update(33, 0);
   tapAt(a, 84, 334);
@@ -172,10 +174,11 @@ static void soundsFollowTheGame() {
   tapAt(a, 138, 236);
   CHECK(heard(a, Sfx::Munch) == 1);
 
-  a.goHome();
-  tapAt(a, 233, 408);  // mute
+  tapAt(a, 431, 233);  // settings
+  heard(a, Sfx::Tick);
+  tapAt(a, 92, 118);   // speaker icon: mute
   CHECK(a.muted());
-  tapAt(a, 340, 235);
+  tapAt(a, 233, 410);
   Sfx s;
   CHECK(!a.nextSound(s));
   uint8_t d[App::kSaveSize];
@@ -183,6 +186,111 @@ static void soundsFollowTheGame() {
   App b;
   b.begin(1);
   CHECK(b.load(d, sizeof d) && b.muted());
+}
+
+static void settingsWork() {
+  App a;
+  a.begin(5);
+  CHECK(a.volume() == 7 && a.brightness() == 8);
+  tapAt(a, 270, 408);  // gear
+  tapAt(a, 388, 118);
+  CHECK(a.volume() == 10);
+  a.touch(true, 300, 180);  // drag brightness all the way down
+  a.touch(true, 0, 180);
+  a.touch(false, 0, 180);
+  CHECK(a.brightness() == 1 && a.volume() == 10);
+  a.touch(true, 300, 118);
+  a.touch(true, 0, 118);
+  a.touch(false, 0, 118);
+  CHECK(a.volume() == 0 && a.muted());
+
+  int m = 0;
+  CHECK(!a.takeClockChange(m));
+  a.setClock(23 * 60 + 59);
+  tapAt(a, 233, 246);  // minute up wraps within the hour
+  CHECK(a.takeClockChange(m) && m == 23 * 60);
+  tapAt(a, 143, 246);  // hour up wraps to midnight
+  CHECK(a.takeClockChange(m) && m == 0);
+  tapAt(a, 143, 338);
+  CHECK(a.takeClockChange(m) && m == 23 * 60);
+  tapAt(a, 334, 292);
+  CHECK(a.takeClockChange(m) && m == 11 * 60);
+  a.setClock(-1);
+  tapAt(a, 143, 246);  // setting an unknown time starts from noon
+  CHECK(a.takeClockChange(m) && m == 13 * 60);
+
+  a.setClock(600);
+  a.touch(true, 233, 246);  // hold to repeat
+  for (int i = 0; i < 40; i++) a.update(33, 0);
+  a.takeClockChange(m);
+  int before = m;
+  a.touch(false, 233, 246);
+  CHECK(before > 605 && !a.takeClockChange(m));
+
+  uint8_t d[App::kSaveSize];
+  a.save(d);
+  App b;
+  b.begin(1);
+  CHECK(b.load(d, sizeof d) && b.brightness() == 1 && b.volume() == 0);
+  tapAt(b, 196, 408);  // speaker button brings sound back even from zero
+  CHECK(!b.muted() && b.volume() > 0);
+}
+
+static void chosenPetStays() {
+  App a;
+  a.begin(5);
+  tapAt(a, 340, 235);
+  CHECK(a.current() == 1);
+  tapAt(a, 34, 233);  // where the arrows used to be
+  CHECK(a.current() == 1);
+  tapAt(a, 431, 233);  // now the settings gear
+  tapAt(a, 388, 118);
+  CHECK(a.volume() == 10);
+  heard(a, Sfx::Tick);
+  tapAt(a, 233, 410);  // done: back with the panda, not the pet chooser
+  heard(a, Sfx::Tick);
+  tapAt(a, 84, 334);
+  tapAt(a, 138, 236);
+  CHECK(a.current() == 1 && heard(a, Sfx::Munch) == 1);
+}
+
+static void choiceIsPermanent() {
+  App a;
+  a.begin(5);
+  a.update(33, 700 * 1000);
+  CHECK(a.pet(1).state().ageSec == 0);  // nobody lives until chosen
+  tapAt(a, 340, 235);
+  a.update(33, 700 * 1000);
+  CHECK(a.pet(1).state().ageSec == 700 && a.pet(0).state().stageSec == 0);
+  a.goHome();          // the BOOT button doesn't offer the choice again
+  tapAt(a, 126, 235);
+  CHECK(a.chosen() == 1 && a.current() == 1);
+
+  uint8_t d[App::kSaveSize];
+  a.save(d);
+  App b;  // switched off and on
+  b.begin(9);
+  CHECK(b.load(d, sizeof d) && b.chosen() == 1 && b.current() == 1);
+  tapAt(b, 126, 235);
+  CHECK(b.current() == 1);
+}
+
+static void volumeChangesLoudness() {
+  int last = -1;
+  for (int level : {0, 1, 4, 7, 10}) {
+    Synth y;
+    y.setVolume(level);
+    y.play(Sfx::Hatch);
+    int peak = 0;
+    int16_t buf[160];
+    while (y.active()) {
+      y.fill(buf, 160);
+      for (int16_t v : buf) peak = std::max(peak, std::abs(int(v)));
+    }
+    CHECK(level ? peak > last : peak == 0);
+    CHECK(peak < 32000);  // loudest setting must not distort
+    last = peak;
+  }
 }
 
 static void everySoundPlaysAndEnds() {
@@ -209,6 +317,7 @@ static void everySoundPlaysAndEnds() {
 static void startOverNeedsTwoHolds() {
   App a;
   a.begin(5);
+  tapAt(a, 126, 235);
   a.update(33, 700 * 1000);
   auto hold = [&](float x, float y, int ms) {
     a.touch(true, x, y);
@@ -216,14 +325,15 @@ static void startOverNeedsTwoHolds() {
     a.touch(false, x, y);
     a.update(33, 0);
   };
-  hold(126, 235, 60);     // open the dinosaur
   for (int i = 0; i < 200; i++) a.update(33, 0);  // hatching party
   hold(233, 110, 1700);   // hold the name
   hold(140, 310, 500);    // YES, but let go too early
   CHECK(!a.pet(0).isEgg());
   hold(140, 310, 1700);
   CHECK(a.pet(0).isEgg());
-  CHECK(a.pet(1).state().ageSec == 700);  // the panda is untouched
+  CHECK(a.chosen() == -1);  // and the choice is back
+  tapAt(a, 340, 235);
+  CHECK(a.chosen() == 1);
 }
 
 // The board draws in strips; that must match drawing the screen in one go.
@@ -242,6 +352,9 @@ static void stripsMatchFullFrame() {
     }
     CHECK(full == strips);
   };
+  compare();
+  tapAt(a, 126, 235);
+  a.update(33, 700 * 1000);
   compare();
   for (auto& t : taps) {
     a.touch(true, t[0], t[1]);
@@ -264,6 +377,10 @@ int main() {
   savingWorks();
   oldSavesStillLoad();
   soundsFollowTheGame();
+  settingsWork();
+  chosenPetStays();
+  choiceIsPermanent();
+  volumeChangesLoudness();
   everySoundPlaysAndEnds();
   startOverNeedsTwoHolds();
   stripsMatchFullFrame();
